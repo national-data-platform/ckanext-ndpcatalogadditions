@@ -30,5 +30,5 @@ def test_ndp_validation(path):
 @pytest.mark.parametrize("path", SAMPLES, ids=lambda p: f"{p.parent.name}/{p.name}")
 def test_ndp_required_fields_present(path):
     ex = {e["key"]: e["value"] for e in metadata_convert(path.read_bytes()).package["extras"]}
-    assert ex["uploadType"] in ("dataset", "model", "service", "docker-image", "application", "code")
+    assert ex["uploadType"] in ("dataset", "model", "service", "docker-image", "application", "code", "document")
     assert ex.get("datasetPageUrl")

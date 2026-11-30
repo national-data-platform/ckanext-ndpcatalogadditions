@@ -89,13 +89,14 @@ _FORMAT_MIMES = {
 
 # NDP extras:uploadType values, keyed by lowercase source resource types (DataCite resourceTypeGeneral,
 # schema.org @type, ISO hierarchyLevel, DC type, ...).
-NDP_UPLOAD_TYPES = ("dataset", "model", "service", "docker-image", "application", "code")
+NDP_UPLOAD_TYPES = ("dataset", "model", "service", "docker-image", "application", "code", "document")
 _UPLOAD_TYPE_PATTERNS = [
     (r"software|sourcecode|code|workflow|computationalnotebook", "code"),
     (r"\bmodel", "model"),
     (r"service|webapi|api\b", "service"),
     (r"docker|container image", "docker-image"),
     (r"application|interactiveresource|webapplication", "application"),
+    (r"text|document|report|preprint|book(chapter|section)?", "document"),
 ]
 
 
