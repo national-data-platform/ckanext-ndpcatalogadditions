@@ -1791,6 +1791,12 @@ def update_my_approved_package():
                                 existing_ndp_creator_md5 = extra.get('value')
                                 break
 
+                    # Authorization: only the creator or an admin may edit this dataset (GH issue #5)
+                    if not (existing_ndp_creator_md5 and existing_ndp_creator_md5 == calculate_md5(id)):
+                        remote_user = get_remote_user(username)
+                        if not (remote_user.get('sysadmin') or is_admin()):
+                            return 'Error: Not authorized to edit this dataset', 403
+
                     # Only the verified creator gets edit rights restored on the dataset's current org
                     if existing_ndp_creator_md5 and existing_ndp_creator_md5 == calculate_md5(id):
                         ensure_creator_can_edit(username, package)
@@ -1824,68 +1830,45 @@ def update_my_approved_package():
                         })
                         logger.info(f"Preserved ndp_creator_md5: {dataset_dict}")
                     else:
-                        logger.debug(f"No existing ndp_creator_md5 found for dataset")
-
-                        # Add the preserved value
-                        dataset_dict['extras'].append({
-                            'key': 'ndp_creator_md5',
-                            'value': calculate_md5(id)
-                        })
+                        # Leave ndp_creator_md5 unset rather than stamping the caller's own id -
+                        # a dataset with none is only editable by an admin (see the check above),
+                        # and claiming it here would let that admin-only gate be won by whoever
+                        # happens to edit it first. See GH issue #5.
+                        logger.debug(f"No existing ndp_creator_md5 found for dataset; leaving unset")
                 else:
                     return f'Error: failed to fecth the package', 400
                 
                 # validate allowed_groups
-                process_private_setting(dataset_dict, email) 
+                process_private_setting(dataset_dict, email)
 
-                if 'private' in dataset_dict.keys() and dataset_dict['private']:
-                    # new allowed_groups
-                    allowed_groups = get_allowed_groups(dataset_dict)
-                    logger.info(f"Found the new allowed_groups: {allowed_groups}")
-                    
-                    # load the old dataset
-                    old_allowed_groups = []
-                    if package["state"] == 'active' and package["private"]:
-                        old_allowed_groups = get_allowed_groups(package)
-                        logger.info(f"Found the old allowed_groups: {old_allowed_groups}")
-                    
-                        cancelled_groups  = list(set(old_allowed_groups) - set(allowed_groups))
-                        logger.info(f"Need to remove {package['id']} from the groups {cancelled_groups}")
-                        delete_dataset_from_groups(cancelled_groups, package['id'])
-                                
-                    # save this dataset id to the new groups
-                    save_dataset_to_groups(list(set(allowed_groups) - set(old_allowed_groups)), package['id'])
-
-                # -----------------------------------------------------------------------
-                # TEMPORARY BLOCK (added for demo, remove after demo to rollback)
-                # Allows org transfer to any org the user does not belong to.
-                # To rollback: delete everything between the TEMPORARY BLOCK markers
-                # and restore the original two lines:
-                #   response = requests.post(api_url, data=json.dumps(dataset_dict), headers=new_headers)
-                #   if response.status_code == 200:
-                #       return response.json()['result']
-                #   else:
-                #       raise ValueError(f"Failed to create dataset: {response.text}")
-                new_owner_org = dataset_dict.get('owner_org')
-                old_owner_org = package.get('owner_org')
-                org_changed = new_owner_org and new_owner_org != old_owner_org
-
-                if org_changed:
-                    # First call with user token (owner_org unchanged) to verify edit rights
-                    dataset_dict_no_org = dict(dataset_dict)
-                    dataset_dict_no_org['owner_org'] = old_owner_org
-                    response = requests.post(api_url, data=json.dumps(dataset_dict_no_org), headers=new_headers)
-                    if response.status_code != 200:
-                        raise ValueError(f"Failed to update dataset: {response.text}")
-                    # User proved edit rights; transfer org using admin token
-                    patch_url = f"{ckan_url}/api/3/action/package_patch"
-                    response = requests.post(patch_url, data=json.dumps({'id': package['id'], 'owner_org': new_owner_org}), headers=headers)
-                else:
-                    response = requests.post(api_url, data=json.dumps(dataset_dict), headers=new_headers)
-                # END TEMPORARY BLOCK
-                # -----------------------------------------------------------------------
+                # Org transfers reach here already covered: ensure_creator_can_edit() above
+                # grants real editor membership on the destination org first, so this plain
+                # call succeeds under the caller's own token without needing an admin-key
+                # bypass (which let any editor move a dataset into any org - see GH issue #5).
+                response = requests.post(api_url, data=json.dumps(dataset_dict), headers=new_headers)
 
                 if response.status_code == 200:
                     updated_dataset = response.json()['result']
+
+                    # Group sharing only after the update itself succeeded (GH issue #5) -
+                    # previously this ran unconditionally, even if package_update then failed.
+                    if 'private' in dataset_dict.keys() and dataset_dict['private']:
+                        # new allowed_groups
+                        allowed_groups = get_allowed_groups(dataset_dict)
+                        logger.info(f"Found the new allowed_groups: {allowed_groups}")
+
+                        # load the old dataset
+                        old_allowed_groups = []
+                        if package["state"] == 'active' and package["private"]:
+                            old_allowed_groups = get_allowed_groups(package)
+                            logger.info(f"Found the old allowed_groups: {old_allowed_groups}")
+
+                            cancelled_groups  = list(set(old_allowed_groups) - set(allowed_groups))
+                            logger.info(f"Need to remove {package['id']} from the groups {cancelled_groups}")
+                            delete_dataset_from_groups(cancelled_groups, package['id'])
+
+                        # save this dataset id to the new groups
+                        save_dataset_to_groups(list(set(allowed_groups) - set(old_allowed_groups)), package['id'])
 
                     # ==== Solr Indexing ====
                     index_approved_dataset(updated_dataset['id'], api_key)
