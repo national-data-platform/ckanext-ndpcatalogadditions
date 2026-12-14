@@ -335,6 +335,50 @@ def openapi_spec():
                     }
                 }
             },
+            "/ep_update_approved_package": {
+                "post": {
+                    "summary": "Update one of the Endpoint's approved packages (Endpoint staging API key in Authorization)",
+                    "tags": ["CKAN Packages"],
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/PackageUpdate"}
+                            }
+                        }
+                    },
+                    "responses": {
+                        "200": {"description": "Package updated successfully"},
+                        "400": {"description": "Missing id or update failed"},
+                        "403": {"description": "Not an Endpoint key, or not the Endpoint's dataset"},
+                        "404": {"description": "Package not found or deleted"}
+                    }
+                }
+            },
+            "/ep_delete_approved_package": {
+                "post": {
+                    "summary": "Delete one of the Endpoint's approved packages (Endpoint staging API key in Authorization)",
+                    "tags": ["CKAN Packages"],
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["id"],
+                                    "properties": {"id": {"type": "string", "description": "Production package id"}}
+                                }
+                            }
+                        }
+                    },
+                    "responses": {
+                        "200": {"description": "Package deleted"},
+                        "400": {"description": "Missing id or delete failed"},
+                        "403": {"description": "Not an Endpoint key, or not the Endpoint's dataset"},
+                        "404": {"description": "Package not found or deleted"}
+                    }
+                }
+            },
             "/search_package": {
                 "get": {
                     "summary": "Allows users to search CKAN packages, including those that are private or restricted to authorized users.",

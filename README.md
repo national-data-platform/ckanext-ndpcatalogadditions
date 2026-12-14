@@ -56,7 +56,8 @@ Only users with admin or review identities can use the following endpoints:
 
   This endpoint copies the specified dataset to the production CKAN catalog. The correspondence between the dataset and its creator and the organization it 
   belongs to is also copied to the production CKAN's catalog. After a successful copy operation, the dataset in Prekan is marked as deleted, and associate
-  the reviewer name, the review time and the review result “approved” to the dataset.
+  the reviewer name, the review time and the review result “approved” to the dataset. The id of the production dataset is stored on the Prekan dataset
+  in the `approved_package_id` extra.
   
 * ##### POST <CKAN_URL>/ndp/package_reject
 
@@ -69,6 +70,22 @@ Only users with admin or review identities can use the following endpoints:
 * ##### GET/POST <CKAN_URL>/ndp/package_list
 
   List all datasets that have not yet been reviewed.
+
+### For Endpoints Keeping Their Approved Datasets Up to Date
+
+An Endpoint publishes with the staging API key that `/ndp/get_ep_prekan_token` issues for its service user `ep-<config-id>`. It sends that key,
+as is, in the `Authorization` header of the two endpoints below. Keycloak tokens, personal API keys and sysadmin keys are refused with 403. So is
+a dataset that is not in the Endpoint's own production organization.
+
+* ##### POST <CKAN_URL>/ndp/ep_update_approved_package
+
+  Replace the metadata and resources of an approved dataset in production. The body is the dataset as for
+  https://docs.ckan.org/en/2.10/api/#ckan.logic.action.update.package_update, with `id` the production id (the `approved_package_id` extra of
+  the Prekan dataset). The dataset keeps its name, its organization and its creator fingerprint, and its resources are replaced by the ones sent.
+
+* ##### POST <CKAN_URL>/ndp/ep_delete_approved_package
+
+  Delete an approved dataset from production (a soft delete). The body is `{"id": "<production id>"}`.
 
 ## Requirements
 

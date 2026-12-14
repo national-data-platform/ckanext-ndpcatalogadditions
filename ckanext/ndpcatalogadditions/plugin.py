@@ -15,6 +15,8 @@ from ckanext.ndpcatalogadditions.controller import (
     get_approved_package,
     my_approved_packages,
     update_my_approved_package,
+    ep_update_approved_package,
+    ep_delete_approved_package,
     get_api_token,
     get_ckan_id,
     search_package,
@@ -220,6 +222,20 @@ class NdpcatalogadditionsPlugin(plugins.SingletonPlugin):
             u'/ndp/update_my_approved_package',  
             u'update_my_approved_package',
             update_my_approved_package,
+            methods=['POST']
+        )
+
+        blueprint.add_url_rule(
+            u'/ndp/ep_update_approved_package',
+            u'ep_update_approved_package',
+            ep_update_approved_package,
+            methods=['POST']
+        )
+
+        blueprint.add_url_rule(
+            u'/ndp/ep_delete_approved_package',
+            u'ep_delete_approved_package',
+            ep_delete_approved_package,
             methods=['POST']
         )
 

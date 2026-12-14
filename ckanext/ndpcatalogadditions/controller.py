@@ -1157,6 +1157,9 @@ def approve_package():
 
             extras = dataset['extras']
             extras.append({'key': 'approval_status', 'value': 'approved'})
+            # The submitter only knows this staging copy, so point it at the production
+            # dataset; an Endpoint reads it to keep that dataset up to date
+            extras.append({'key': APPROVED_PACKAGE_ID_EXTRA, 'value': remote_dataset['id']})
             extras.append({'key': 'approval_user', 'value': user.name})
             extras.append({'key': 'approval_time', 'value': datetime.now().isoformat()})
             update_dict = {
@@ -1883,9 +1886,179 @@ def update_my_approved_package():
             traceback.print_exc()
             return f'Error: {str(e)}', 400
     else:
-        return "Method not allowed", 405 
+        return "Method not allowed", 405
 
-    
+
+# ==== Endpoint access to its approved datasets ====
+#
+# An Endpoint publishes with the staging key from /ndp/get_ep_prekan_token, the API
+# token of its service user ep-<config-id> on this (staging) CKAN. Approval copies the
+# dataset to production under the same user and organization names, so the Endpoint
+# can keep its own production datasets up to date with that key, through the two
+# routes below. update_my_approved_package needs a person's Keycloak token, which an
+# Endpoint does not have.
+
+APPROVED_PACKAGE_ID_EXTRA = 'approved_package_id'
+
+
+def get_endpoint_service_user():
+    """
+    The POP endpoint service user whose staging API token authenticates this request.
+
+    Raises PermissionError when the Authorization header does not hold such a token:
+    a person's Keycloak token, a person's API token or a sysadmin's are all refused.
+    """
+    from ckan.lib.api_token import get_user_from_token
+
+    token = (request.headers.get('Authorization') or '').strip()
+    if not token or token.startswith('Bearer '):
+        raise PermissionError("Send the Endpoint's staging API key in the Authorization header")
+
+    user = get_user_from_token(token)
+    if user is None or user.state != model.State.ACTIVE:
+        raise PermissionError('Invalid API key')
+
+    organization = model.Group.get(user.name)
+    if (user.sysadmin
+            or user.about != f'{POP_ENDPOINT_USER_ABOUT_PREFIX}{user.name}'
+            or organization is None
+            or organization.description != 'Created by POP'):
+        raise PermissionError('This key is not an Endpoint key')
+    return user
+
+
+def get_endpoint_remote_package(ep_user, package_id):
+    """
+    Read a production dataset and make sure it belongs to this Endpoint's organization.
+
+    Raises PermissionError when the dataset is in another organization, and
+    LookupError when it does not exist or is deleted.
+    """
+    response = requests.get(f'{ckan_url}/api/3/action/package_show',
+                            headers=headers, params={'id': package_id})
+    if response.status_code != 200:
+        raise LookupError(f'Dataset {package_id} not found')
+    package = response.json()['result']
+    if package.get('state') != 'active':
+        raise LookupError(f'Dataset {package_id} is deleted')
+
+    organization = package.get('organization') or {}
+    if organization.get('name') != ep_user.name:
+        raise PermissionError('This dataset does not belong to this Endpoint')
+    return package
+
+
+def ep_update_approved_package():
+    """
+    Replace the metadata and resources of one of the Endpoint's approved datasets.
+
+    Body: the dataset as for package_update, with "id" the production id (the
+    approved_package_id extra of the staging copy). The dataset keeps its name,
+    its organization and its creator fingerprint; resources are replaced.
+    """
+    if request.method != 'POST':
+        return "Method not allowed", 405
+    try:
+        ep_user = get_endpoint_service_user()
+        dataset_dict = request.get_json(silent=True) or {}
+        if not dataset_dict.get('id'):
+            return 'Error: Missing required field: id', 400
+        package = get_endpoint_remote_package(ep_user, dataset_dict['id'])
+    except PermissionError as e:
+        return f'Error: {e}', 403
+    except LookupError as e:
+        return f'Error: {e}', 404
+
+    try:
+        dataset_dict['id'] = package['id']
+        dataset_dict['name'] = package['name']
+        dataset_dict['owner_org'] = package['owner_org']
+
+        # The creator fingerprint is the plugin's, never the caller's
+        existing_md5 = next((extra.get('value') for extra in package.get('extras', [])
+                             if extra.get('key') == 'ndp_creator_md5'), None)
+        dataset_dict['extras'] = [extra for extra in dataset_dict.get('extras') or []
+                                  if extra.get('key') != 'ndp_creator_md5']
+        if existing_md5:
+            dataset_dict['extras'].append({'key': 'ndp_creator_md5', 'value': existing_md5})
+
+        # Resources come from the Endpoint's catalog, so their ids mean nothing here
+        for resource in dataset_dict.get('resources') or []:
+            resource.pop('id', None)
+            resource.pop('package_id', None)
+
+        process_private_setting(dataset_dict, None)
+
+        token = create_api_token(ep_user.name)
+        try:
+            response = requests.post(f'{ckan_url}/api/3/action/package_update',
+                                     data=json.dumps(dataset_dict),
+                                     headers={'Authorization': token,
+                                              'Content-Type': 'application/json'})
+        finally:
+            delete_api_token(token)
+        if response.status_code != 200:
+            raise ValueError(f'Failed to update dataset: {response.text}')
+        updated_dataset = response.json()['result']
+
+        # Same group sharing as update_my_approved_package
+        old_groups = get_allowed_groups(package) if package.get('private') else []
+        new_groups = get_allowed_groups(dataset_dict) if dataset_dict.get('private') else []
+        delete_dataset_from_groups(list(set(old_groups) - set(new_groups)), package['id'])
+        save_dataset_to_groups(list(set(new_groups) - set(old_groups)), package['id'])
+
+        index_approved_dataset(updated_dataset['id'], api_key)
+        logger.info(f"Endpoint {ep_user.name} updated approved dataset {package['id']}")
+        return updated_dataset
+    except Exception as e:
+        traceback.print_exc()
+        return f'Error: {str(e)}', 400
+
+
+def ep_delete_approved_package():
+    """
+    Delete one of the Endpoint's approved datasets from production (a soft delete).
+
+    Body: {"id": "<production id>"}.
+    """
+    if request.method != 'POST':
+        return "Method not allowed", 405
+    try:
+        ep_user = get_endpoint_service_user()
+        dataset_dict = request.get_json(silent=True) or {}
+        if not dataset_dict.get('id'):
+            return 'Error: Missing required field: id', 400
+        package = get_endpoint_remote_package(ep_user, dataset_dict['id'])
+    except PermissionError as e:
+        return f'Error: {e}', 403
+    except LookupError as e:
+        return f'Error: {e}', 404
+
+    try:
+        token = create_api_token(ep_user.name)
+        try:
+            response = requests.post(f'{ckan_url}/api/3/action/package_delete',
+                                     data=json.dumps({'id': package['id']}),
+                                     headers={'Authorization': token,
+                                              'Content-Type': 'application/json'})
+        finally:
+            delete_api_token(token)
+        if response.status_code != 200:
+            raise ValueError(f'Failed to delete dataset: {response.text}')
+
+        if package.get('private'):
+            delete_dataset_from_groups(get_allowed_groups(package), package['id'])
+
+        index_approved_dataset(package['id'], api_key)
+        logger.info(f"Endpoint {ep_user.name} deleted approved dataset {package['id']}")
+        return {'id': package['id'], 'state': 'deleted'}
+    except Exception as e:
+        traceback.print_exc()
+        return f'Error: {str(e)}', 400
+
+# ==== End Endpoint access to its approved datasets ====
+
+
 def get_api_token():
     if request.method == 'POST' or request.method == 'GET':
         # Get the ID parameter from the request
