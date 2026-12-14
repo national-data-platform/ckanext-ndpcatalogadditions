@@ -457,6 +457,17 @@ def _is_url_alive(url: str, timeout: int = 5) -> bool:
     if last_status_code == 403 and last_cf_mitigated == 'challenge':
         return True
 
+    # OSDF private namespaces (e.g. /ndp/private/...) answer every
+    # unauthenticated request with 403 from the cache the director redirects
+    # to - for existing and missing objects alike - so a private object can't
+    # be told apart from a missing one without credentials. Match on the URL as
+    # registered (the director), not the cache, and treat 401/403 there as
+    # "can't verify" rather than "dead". A 404 (e.g. a missing object in a
+    # public namespace) and a 403 on any other host still fail.
+    auth_gated_data_hosts = {'osdf-director.osg-htc.org'}
+    if last_status_code in (401, 403) and parsed.hostname in auth_gated_data_hosts:
+        return True
+
     # NDP intentionally allows registering private repos (e.g. a GitHub repo
     # shared only with specific collaborators) as "code" resources. These
     # hosts return 404 - not 403 - to an unauthenticated request specifically
