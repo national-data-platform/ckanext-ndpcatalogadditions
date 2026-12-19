@@ -608,6 +608,44 @@ def send_email(email_address, email_text, subject="Your Dataset Submission to ND
         raise ValueError(f"Failed to send email. {response.text}")
 
 
+def send_creator_notification(creator, email_text, subject="Your Dataset Submission to NDP"):
+    """
+    Send an approve/reject notification about a dataset to its creator (GH issue #9).
+
+    A person is emailed as before. An Endpoint's service user (ep-<config-id>) has no
+    email, so the admins of the Endpoint's organization (who registered the Endpoint)
+    are emailed instead. A failure there is logged, never raised, so it cannot undo
+    an approval or rejection that has already happened.
+    """
+    if creator.email:
+        send_email(creator.email, email_text, subject)
+        return
+
+    recipients = []
+    if creator.about == f'{POP_ENDPOINT_USER_ABOUT_PREFIX}{creator.name}':
+        organization = model.Group.get(creator.name)
+        if organization is not None:
+            admins = model.Session.query(model.User).join(
+                model.Member, model.Member.table_id == model.User.id
+            ).filter(
+                model.Member.group_id == organization.id,
+                model.Member.table_name == 'user',
+                model.Member.capacity == 'admin',
+                model.Member.state == 'active',
+                model.User.state == model.State.ACTIVE,
+            ).all()
+            recipients = sorted({admin.email for admin in admins if admin.email})
+
+    if not recipients:
+        logger.warning(f"No email address to notify for creator {creator.name}; notification skipped")
+        return
+    for address in recipients:
+        try:
+            send_email(address, email_text, subject)
+        except Exception as e:
+            logger.error(f"Failed to notify {address} about a dataset of {creator.name}: {e}")
+
+
 def add_or_update_ndp_creator_md5(dataset_json, md5_value):
     """
     Add or update the ndp_creator_md5 field in a CKAN dataset's extras.
@@ -1093,7 +1131,10 @@ def approve_package():
             creator_name = creator.name
             email = creator.email
             fullname = creator.fullname
-            remote_user = get_or_create_remote_user(creator_name, email, fullname)
+            # An Endpoint's service user has no email, but production CKAN requires a
+            # unique one: use a placeholder that can't receive mail (GH issue #9)
+            remote_email = email or f'{creator_name}@endpoint.ndp.invalid'
+            remote_user = get_or_create_remote_user(creator_name, remote_email, fullname)
 
             # create a remote organization if doesn't exist and add the remote user as an editor
             remote_organization = None
@@ -1181,8 +1222,8 @@ def approve_package():
                 email_text = email_text.replace('the National Data Platform (NDP)', 'FEDER')
                 email_text = email_text.replace('NDP', 'FEDER')
                 email_subject = email_subject.replace('NDP', 'FEDER')
-            send_email(email, email_text, email_subject)
-            
+            send_creator_notification(creator, email_text, email_subject)
+
             # handle adding this dataset into the catalog groups
             for group_name in input_groups:
                 member_data = {
@@ -1280,7 +1321,7 @@ def reject_package():
             # send a reject notification
             title = dataset['title']
             submit_date = dataset['metadata_created']
-            send_email(email, get_reject_notification_text(fullname, title, submit_date))
+            send_creator_notification(creator, get_reject_notification_text(fullname, title, submit_date))
 
             return f"The dataset '{dataset_dict['id']}' is rejected and deleted."
         except logic.NotAuthorized:
